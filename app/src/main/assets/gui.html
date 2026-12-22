@@ -1,0 +1,557 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+html,body{margin:0;background:#0e0e0e;color:#ddd;font:14px/1.3 sans-serif;-webkit-tap-highlight-color:transparent}
+#imgs img{display:block;max-width:100%;margin:0 auto 6px;background:#fff}
+#empty{padding:28px 16px;color:#666;text-align:center;font:13px monospace}
+.win{margin:6px;border:1px solid #333;background:#f0f0f0;color:#000}
+.bar{display:flex;align-items:center;background:#1a1a1a;color:#aaa;font:12px monospace;height:30px}
+.bar b{flex:1;font-weight:normal;padding:0 8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.bar span{padding:6px 12px}
+.mb{display:flex;flex-wrap:wrap;background:#e4e4e4;border-bottom:1px solid #bbb;position:relative}
+.mb>div{padding:6px 12px;font-size:14px}
+.dd{position:absolute;left:0;top:100%;background:#fff;border:1px solid #888;z-index:20;min-width:160px}
+.dd div{padding:9px 14px;white-space:nowrap}
+.dd hr{margin:2px 0;border:0;border-top:1px solid #ccc}
+.body{position:relative;overflow:auto;background:#f0f0f0;min-height:50vh;box-sizing:border-box}
+.body *{box-sizing:border-box}
+.Label,.Message{background:#f0f0f0;padding:1px 2px}
+.Button{background:#e1e1e1;border:1px solid #9a9a9a;padding:3px 10px;font:inherit;color:#000;border-radius:0}
+.Button:active{background:#c8c8c8}
+input,textarea,select{font:inherit;color:#000;background:#fff;border:1px solid #888;border-radius:0;padding:2px 4px;max-width:100%}
+textarea{resize:none}
+fieldset{margin:0;padding:4px 6px;border:1px solid #888}
+canvas{max-width:100%;height:auto;touch-action:none}
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;z-index:99}
+.dlg{background:#1c1c1c;color:#ddd;border:1px solid #444;width:84%;max-width:380px;padding:16px;font:14px sans-serif}
+.dlg button{background:#2a2a2a;color:#eee;border:1px solid #555;padding:8px 16px;margin:12px 8px 0 0;font:inherit;border-radius:0}
+.dlg input{width:100%;margin-top:10px;background:#111;color:#eee;border:1px solid #555;padding:8px}
+.tabs{display:flex;border-bottom:1px solid #999}
+.tabs div{padding:6px 14px;border:1px solid #aaa;border-bottom:0;background:#ddd}
+.tabs div.on{background:#fff}
+</style></head><body>
+<div id="imgs"></div>
+<div id="wins"></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const E = (t, c) => { const e = document.createElement(t); if (c) e.className = c; return e; };
+const els = {}, W = {};
+let docH = [];
+const EMPTY = 'Окно пусто.\nЗапустите программу с tkinter, turtle или matplotlib.';
+
+function send(o) { try { Android.ev(JSON.stringify(o)); } catch (e) {} }
+function winInfo() { send({e: 'win', w: innerWidth, h: innerHeight}); }
+addEventListener('load', winInfo); addEventListener('resize', winInfo);
+
+window.onMsg = function (s) {
+  const m = JSON.parse(s);
+  if (m.k === 'reset') { $('imgs').innerHTML = ''; clearWins(); closeDlg(); }
+  else if (m.k === 'img') { const i = new Image(); i.src = 'data:image/png;base64,' + m.d; $('imgs').appendChild(i); showEmpty(); }
+  else if (m.k === 'tree') renderTree(m);
+  else if (m.k === 'set') patch(m);
+  else if (m.k === 'dlg') showDlg(m);
+  else if (m.k === 'focus') { const e = els[m.i]; if (e && e.focus) e.focus(); }
+};
+
+function clearWins() {
+  $('wins').innerHTML = '';
+  for (const k in els) delete els[k];
+  for (const k in W) delete W[k];
+  unDoc(); showEmpty();
+}
+function showEmpty() {
+  const has = $('wins').children.length || $('imgs').children.length;
+  const old = $('empty'); if (old) old.remove();
+  if (!has) { const d = E('div'); d.id = 'empty'; d.style.whiteSpace = 'pre-line'; d.textContent = EMPTY; document.body.appendChild(d); }
+}
+
+// ---------- утилиты стилей
+const px = v => (v === undefined || v === null || v === '') ? '' : (isNaN(v) ? String(v) : v + 'px');
+function parseFont(f) {
+  if (!f) return null;
+  let fam, size, sty;
+  if (Array.isArray(f)) { fam = f[0]; size = f[1]; sty = f.slice(2).join(' '); }
+  else { const p = String(f).split(/\s+/); fam = p[0]; size = p[1]; sty = p.slice(2).join(' '); }
+  let n = parseFloat(size); if (isNaN(n)) n = 10;
+  const pxs = n < 0 ? -n : n * 1.333;
+  let family = 'sans-serif';
+  if (/courier|mono|consol/i.test(fam)) family = 'monospace';
+  else if (/times|serif|georgia/i.test(fam)) family = 'serif';
+  return {family, px: pxs, bold: /bold/.test(sty), italic: /italic/.test(sty),
+          ul: /underline/.test(sty), st: /overstrike/.test(sty), name: fam};
+}
+function fontOf(e, f) {
+  const s = e.style, p = parseFont(f);
+  s.fontFamily = s.fontSize = s.fontWeight = s.fontStyle = s.textDecoration = '';
+  if (!p) return;
+  s.fontFamily = (/^Tk/.test(p.name) ? '' : '"' + p.name + '",') + p.family;
+  s.fontSize = p.px + 'px';
+  if (p.bold) s.fontWeight = 'bold';
+  if (p.italic) s.fontStyle = 'italic';
+  s.textDecoration = (p.ul ? 'underline ' : '') + (p.st ? 'line-through' : '');
+}
+const RELIEF = {raised: 'outset', sunken: 'inset', groove: 'groove', ridge: 'ridge', solid: 'solid'};
+function box(e, o, dw) {
+  const s = e.style;
+  s.background = o.bg || ''; s.color = o.fg || '';
+  fontOf(e, o.font);
+  const bd = o.bd !== undefined ? +o.bd : null;
+  if (o.relief && o.relief !== 'flat') s.border = (bd === null ? 2 : bd) + 'px ' + RELIEF[o.relief] + ' #999';
+  else if (bd) s.border = bd + 'px solid ' + (o.bg || '#f0f0f0');
+  else s.border = '';
+  if (o.highlightthickness && o.highlightbackground) s.outline = o.highlightthickness + 'px solid ' + o.highlightbackground;
+  const px_ = o.padx, py_ = o.pady;
+  if (px_ !== undefined || py_ !== undefined) s.padding = px(py_ || 0) + ' ' + px(px_ || 0);
+  if (dw === 'px') { s.width = px(o.width); s.height = px(o.height); }
+  else {
+    if (o.width) s.minWidth = (+o.width + 1) + 'ch'; else s.minWidth = '';
+    if (o.height) s.minHeight = (+o.height * 1.35) + 'em'; else s.minHeight = '';
+  }
+  if (o.cursor === 'hand2') s.cursor = 'pointer';
+}
+function setText(e, o) {
+  if (o.image) {
+    let im = e._img; if (!im) { im = e._img = E('img'); e.textContent = ''; e.appendChild(im); }
+    if (im.src !== o.image) im.src = o.image;
+    im.style.display = 'block'; im.style.margin = '0 auto';
+    if (o.text) { if (!e._tx) { e._tx = E('div'); e.appendChild(e._tx); } e._tx.textContent = o.text; }
+  } else {
+    e._img = null; e._tx = null;
+    const t = o.text === undefined || o.text === null ? '' : String(o.text);
+    if (e.textContent !== t) e.textContent = t;
+  }
+  const a = o.anchor || 'center';
+  e.style.textAlign = o.justify || (a.indexOf('w') >= 0 ? 'left' : a.indexOf('e') >= 0 ? 'right' : 'center');
+  e.style.whiteSpace = o.wraplength ? 'pre-wrap' : 'pre';
+  e.style.maxWidth = o.wraplength ? px(o.wraplength) : '';
+}
+function dis(e, o) { const d = o.state === 'disabled'; e.disabled = d; e.style.opacity = d ? '.5' : ''; }
+
+// ---------- типы виджетов
+const T = {};
+T.Frame = {mk: () => E('div'), ap: (e, w) => box(e, w.o, 'px')};
+T.LabelFrame = {
+  mk: () => { const f = E('fieldset'), l = E('legend'); f.appendChild(l); f._lg = l; return f; },
+  ap: (e, w) => { box(e, w.o, 'px'); e._lg.textContent = w.o.text || ''; }
+};
+T.Label = {mk: () => E('div', 'Label'), ap: (e, w) => { box(e, w.o); setText(e, w.o); }};
+T.Message = T.Label;
+T.Button = {
+  mk: (w) => { const b = E('button', 'Button'); b.onclick = () => send({e: 'click', i: w.i}); return b; },
+  ap: (e, w) => { box(e, w.o); setText(e, w.o); e.style.whiteSpace = 'pre'; dis(e, w.o); }
+};
+T.Menubutton = T.Button;
+function inputLike(w, tag) {
+  const e = E(tag || 'input');
+  e.oninput = () => send({e: 'value', i: w.i, v: e.value});
+  return e;
+}
+T.Entry = {
+  mk: (w) => inputLike(w),
+  ap: (e, w) => {
+    const o = w.o; box(e, o);
+    e.type = o.show ? 'password' : 'text';
+    e.size = o.width || 20; e.style.minWidth = '';
+    const v = o.value === undefined ? '' : String(o.value);
+    if (e.value !== v) e.value = v;
+    e.readOnly = o.state === 'readonly'; e.disabled = o.state === 'disabled';
+    e.style.textAlign = o.justify || '';
+  }
+};
+T.Spinbox = {
+  mk: (w) => { const e = inputLike(w); e.onchange = () => send({e: 'value', i: w.i, v: e.value}); return e; },
+  ap: (e, w) => {
+    const o = w.o; box(e, o);
+    e.type = 'number'; e.size = o.width || 10;
+    if (o.from !== undefined) e.min = o.from; if (o.to !== undefined) e.max = o.to;
+    e.step = o.increment || 1;
+    const v = o.value === undefined ? '' : String(o.value);
+    if (e.value !== v) e.value = v;
+    dis(e, o);
+  }
+};
+T.Combobox = {
+  mk: (w) => { const s = E('select'); s.onchange = () => send({e: 'value', i: w.i, v: s.value, sel: 1}); return s; },
+  ap: (e, w) => {
+    const o = w.o; box(e, o);
+    const vals = (o.values || []).map(String), cur = o.value === undefined ? '' : String(o.value);
+    const all = vals.indexOf(cur) < 0 ? [cur].concat(vals) : vals;
+    const key = all.join('\u0001');
+    if (e._key !== key) { e._key = key; e.innerHTML = ''; all.forEach(v => { const op = E('option'); op.value = v; op.textContent = v; e.appendChild(op); }); }
+    e.value = cur; dis(e, o);
+  }
+};
+T.Text = {
+  mk: (w) => inputLike(w, 'textarea'),
+  ap: (e, w) => {
+    const o = w.o; box(e, o);
+    e.style.width = o.width ? (+o.width + 1) + 'ch' : '80ch'; e.style.maxWidth = '100%';
+    e.rows = o.height || 24; e.style.minHeight = '';
+    e.style.whiteSpace = o.wrap === 'none' ? 'pre' : 'pre-wrap';
+    const v = o.value === undefined ? '' : String(o.value);
+    if (e.value !== v) e.value = v;
+    e.readOnly = o.state === 'disabled';
+  }
+};
+T.Checkbutton = {
+  mk: (w) => {
+    const l = E('label'), i = E('input'), s = E('span');
+    i.type = 'checkbox'; i.onchange = () => send({e: 'sel', i: w.i, v: i.checked});
+    l.appendChild(i); l.appendChild(s); l._in = i; l._tx = s; l.style.display = 'flex'; l.style.alignItems = 'center'; return l;
+  },
+  ap: (e, w) => { box(e, w.o); e._tx.textContent = w.o.text || ''; e._in.checked = !!w.o.checked; e._in.disabled = w.o.state === 'disabled'; }
+};
+T.Radiobutton = {
+  mk: (w) => {
+    const l = E('label'), i = E('input'), s = E('span');
+    i.type = 'radio'; i.onchange = () => { if (i.checked) send({e: 'sel', i: w.i, v: true}); };
+    l.appendChild(i); l.appendChild(s); l._in = i; l._tx = s; l.style.display = 'flex'; l.style.alignItems = 'center'; return l;
+  },
+  ap: (e, w) => { box(e, w.o); e._tx.textContent = w.o.text || ''; e._in.checked = !!w.o.checked; e._in.disabled = w.o.state === 'disabled'; }
+};
+T.Scale = {
+  mk: (w) => {
+    const d = E('div'), r = E('input'), v = E('span');
+    r.type = 'range'; r.oninput = () => { v.textContent = r.value; send({e: 'sel', i: w.i, v: r.value}); };
+    d.appendChild(r); d.appendChild(v); d._r = r; d._v = v; d.style.display = 'flex'; d.style.alignItems = 'center'; d.style.gap = '6px'; return d;
+  },
+  ap: (e, w) => {
+    const o = w.o, r = e._r; box(e, o);
+    r.min = o.from === undefined ? 0 : o.from; r.max = o.to === undefined ? 100 : o.to; r.step = o.res || 1;
+    r.value = o.value;
+    e._v.textContent = o.showvalue === 0 || o.showvalue === false ? '' : r.value;
+    const vert = o.orient === 'vertical';
+    e.style.flexDirection = vert ? 'column' : 'row';
+    r.style.writingMode = vert ? 'vertical-lr' : ''; r.style.height = vert ? (o.length || 150) + 'px' : '';
+    r.style.width = vert ? '' : (o.length || 160) + 'px';
+    r.disabled = o.state === 'disabled';
+  }
+};
+T.Listbox = {
+  mk: (w) => {
+    const s = E('select'); s.size = 8;
+    s.onchange = () => send({e: 'sel', i: w.i, v: Array.from(s.selectedOptions).map(o => +o.value)});
+    return s;
+  },
+  ap: (e, w) => {
+    const o = w.o; box(e, o);
+    e.size = Math.max(2, o.height || 8); e.multiple = o.selectmode === 'multiple' || o.selectmode === 'extended';
+    e.style.width = o.width ? (+o.width + 2) + 'ch' : '';
+    const items = o.items || [], key = items.join('\u0001');
+    if (e._key !== key) { e._key = key; e.innerHTML = ''; items.forEach((t, n) => { const op = E('option'); op.value = n; op.textContent = t; e.appendChild(op); }); }
+    const sel = o.sel || [];
+    Array.from(e.options).forEach((op, n) => op.selected = sel.indexOf(n) >= 0);
+  }
+};
+T.Progressbar = {
+  mk: () => E('progress'),
+  ap: (e, w) => {
+    const o = w.o; e.max = o.maximum || 100; e.style.width = px(o.length || 200);
+    if (o.mode === 'indeterminate') e.removeAttribute('value'); else e.value = o.value || 0;
+  }
+};
+T.Separator = {mk: () => E('hr'), ap: () => {}};
+T.Scrollbar = {mk: () => { const s = E('span'); s.style.display = 'none'; return s; }, ap: () => {}};
+T.Notebook = {mk: () => E('div'), ap: (e, w) => {}};
+T.Canvas = {
+  mk: (w) => {
+    const c = E('canvas'); c.width = 200; c.height = 100;
+    return c;
+  },
+  ap: (e, w) => {
+    const o = w.o; e.style.background = o.bg || '#f0f0f0';
+    const cw = +o.width || 300, ch = +o.height || 150;
+    if (e.width !== cw) e.width = cw; if (e.height !== ch) e.height = ch;
+    drawCanvas(e, o.items || []);
+  }
+};
+
+const imgCache = {};
+function getImg(uri, cv, items) {
+  let im = imgCache[uri];
+  if (!im) { im = imgCache[uri] = new Image(); im.onload = () => drawCanvas(cv, items); im.src = uri; }
+  return im;
+}
+function drawCanvas(cv, items) {
+  const c = cv.getContext('2d');
+  c.clearRect(0, 0, cv.width, cv.height);
+  for (const it of items) {
+    const o = it.o || {}, p = it.c;
+    c.save();
+    c.lineWidth = +o.width || 1; c.lineJoin = 'round'; c.lineCap = o.capstyle === 'round' ? 'round' : 'butt';
+    const fs = () => {
+      if (o.fill) { c.fillStyle = o.fill; c.fill(); }
+      if (o.outline) { c.strokeStyle = o.outline; c.stroke(); }
+    };
+    if (it.t === 'line') {
+      if (p.length >= 4) {
+        c.beginPath(); c.moveTo(p[0], p[1]);
+        for (let k = 2; k + 1 < p.length; k += 2) c.lineTo(p[k], p[k + 1]);
+        c.strokeStyle = o.fill || '#000'; c.stroke();
+      }
+    } else if (it.t === 'rectangle') {
+      c.beginPath(); c.rect(p[0], p[1], p[2] - p[0], p[3] - p[1]); fs();
+    } else if (it.t === 'oval') {
+      c.beginPath(); c.ellipse((p[0] + p[2]) / 2, (p[1] + p[3]) / 2, Math.abs(p[2] - p[0]) / 2, Math.abs(p[3] - p[1]) / 2, 0, 0, 2 * Math.PI); fs();
+    } else if (it.t === 'polygon') {
+      c.beginPath(); c.moveTo(p[0], p[1]);
+      for (let k = 2; k + 1 < p.length; k += 2) c.lineTo(p[k], p[k + 1]);
+      c.closePath(); fs();
+    } else if (it.t === 'arc') {
+      const cx = (p[0] + p[2]) / 2, cy = (p[1] + p[3]) / 2, st = +o.start || 0, ex = o.extent === undefined ? 90 : +o.extent;
+      c.beginPath();
+      if (o.style !== 'arc' && o.style !== 'chord') c.moveTo(cx, cy);
+      c.ellipse(cx, cy, Math.abs(p[2] - p[0]) / 2, Math.abs(p[3] - p[1]) / 2, 0, -st * Math.PI / 180, -(st + ex) * Math.PI / 180, ex > 0);
+      if (o.style !== 'arc') c.closePath();
+      fs();
+    } else if (it.t === 'text') {
+      const f = parseFont(o.font) || {family: 'sans-serif', px: 13.3};
+      c.font = (f.italic ? 'italic ' : '') + (f.bold ? 'bold ' : '') + f.px + 'px ' + f.family;
+      c.fillStyle = o.fill || '#000';
+      const a = o.anchor || 'center';
+      c.textAlign = a.indexOf('w') >= 0 ? 'left' : a.indexOf('e') >= 0 ? 'right' : 'center';
+      c.textBaseline = a.indexOf('n') >= 0 ? 'top' : a.indexOf('s') >= 0 ? 'bottom' : 'middle';
+      String(o.text === undefined ? '' : o.text).split('\n').forEach((ln, n) => c.fillText(ln, p[0], p[1] + n * f.px * 1.25));
+    } else if (it.t === 'image' && o.image) {
+      const im = getImg(o.image, cv, items);
+      if (im.complete && im.naturalWidth) {
+        const a = o.anchor || 'center', w = im.naturalWidth, h = im.naturalHeight;
+        const x = a.indexOf('w') >= 0 ? p[0] : a.indexOf('e') >= 0 ? p[0] - w : p[0] - w / 2;
+        const y = a.indexOf('n') >= 0 ? p[1] : a.indexOf('s') >= 0 ? p[1] - h : p[1] - h / 2;
+        c.drawImage(im, x, y);
+      }
+    }
+    c.restore();
+  }
+}
+
+// ---------- построение дерева
+function build(w) {
+  const t = T[w.t] || T.Frame;
+  W[w.i] = w;
+  let e;
+  if (w.t === 'Notebook') e = buildNotebook(w);
+  else {
+    e = t.mk(w); e.dataset.i = w.i; els[w.i] = e; t.ap(e, w);
+    if (w.c) layoutKids(e, w);
+  }
+  if (w.b) attachBinds(e, w.b, w.i, 0);
+  return e;
+}
+function buildNotebook(w) {
+  const e = E('div'), bar = E('div', 'tabs'), pg = E('div');
+  e.appendChild(bar); e.appendChild(pg); els[w.i] = e; e.dataset.i = w.i;
+  const tabs = w.o.tabs || [], pages = [], heads = [];
+  let cur = w.o.sel || 0;
+  const show = n => pages.forEach((p, k) => { p.style.display = k === n ? '' : 'none'; heads[k].className = k === n ? 'on' : ''; });
+  (w.c || []).forEach((k, n) => { const p = build(k); pages.push(p); pg.appendChild(p); });
+  tabs.forEach((tb, n) => { const h = E('div'); h.textContent = tb.t; h.onclick = () => { cur = n; show(n); send({e: 'sel', i: w.i, v: n}); }; heads.push(h); bar.appendChild(h); });
+  show(cur);
+  return e;
+}
+function layoutKids(el, w) {
+  const kids = w.c; if (!kids || !kids.length) return;
+  el.style.position = 'relative';
+  const pk = kids.filter(k => k.g && k.g.m === 'pack'), gr = kids.filter(k => k.g && k.g.m === 'grid'),
+        pl = kids.filter(k => k.g && k.g.m === 'place');
+  if (pk.length) packInto(el, pk);
+  if (gr.length) gridInto(el, gr, w.cw || {}, w.rw || {});
+  pl.forEach(k => placeOne(el, k));
+  kids.filter(k => !k.g || (k.g.m !== 'pack' && k.g.m !== 'grid' && k.g.m !== 'place')).forEach(k => el.appendChild(build(k)));
+}
+function margins(c, g) {
+  const ax = Array.isArray(g.padx) ? g.padx : [g.padx || 0, g.padx || 0];
+  const ay = Array.isArray(g.pady) ? g.pady : [g.pady || 0, g.pady || 0];
+  c.style.margin = px(ay[0]) + ' ' + px(ax[1]) + ' ' + px(ay[1]) + ' ' + px(ax[0]);
+  if (g.ipadx || g.ipady) c.style.padding = px(g.ipady || 0) + ' ' + px(g.ipadx || 0);
+}
+function packInto(el, kids) {
+  const k = kids[0], g = k.g, side = g.side || 'top', horiz = side === 'left' || side === 'right';
+  el.style.display = 'flex'; el.style.flexDirection = horiz ? 'row' : 'column';
+  const parcel = E('div'), child = build(k);
+  const fill = g.fill || 'none', fx = fill === 'x' || fill === 'both', fy = fill === 'y' || fill === 'both';
+  const a = g.anchor || 'center';
+  parcel.style.display = 'flex';
+  parcel.style.justifyContent = a.indexOf('w') >= 0 ? 'flex-start' : a.indexOf('e') >= 0 ? 'flex-end' : 'center';
+  parcel.style.alignItems = a.indexOf('n') >= 0 ? 'flex-start' : a.indexOf('s') >= 0 ? 'flex-end' : 'center';
+  child.style.flexGrow = fx ? '1' : '0'; child.style.flexShrink = '0';
+  if (fy) child.style.alignSelf = 'stretch';
+  margins(child, g);
+  parcel.style.flex = g.expand ? '1 1 auto' : '0 0 auto';
+  parcel.appendChild(child);
+  let rest = null;
+  if (kids.length > 1) { rest = E('div'); rest.style.flex = '1 1 auto'; rest.style.minWidth = '0'; rest.style.minHeight = '0'; packInto(rest, kids.slice(1)); }
+  if (side === 'top' || side === 'left') { el.appendChild(parcel); if (rest) el.appendChild(rest); }
+  else { if (rest) el.appendChild(rest); el.appendChild(parcel); }
+}
+function gridInto(el, kids, cw, rw) {
+  let nc = 0, nr = 0;
+  kids.forEach(k => { nc = Math.max(nc, (k.g.column || 0) + (k.g.columnspan || 1)); nr = Math.max(nr, (k.g.row || 0) + (k.g.rowspan || 1)); });
+  for (const c in cw) nc = Math.max(nc, +c + 1);
+  for (const r in rw) nr = Math.max(nr, +r + 1);
+  el.style.display = 'grid'; el.style.justifyContent = 'start'; el.style.alignContent = 'start';
+  el.style.gridTemplateColumns = Array.from({length: nc}, (_, i) => cw[i] ? cw[i] + 'fr' : 'auto').join(' ');
+  el.style.gridTemplateRows = Array.from({length: nr}, (_, i) => rw[i] ? rw[i] + 'fr' : 'auto').join(' ');
+  kids.forEach(k => {
+    const g = k.g, c = build(k), st = String(g.sticky || '');
+    c.style.gridRow = ((g.row || 0) + 1) + ' / span ' + (g.rowspan || 1);
+    c.style.gridColumn = ((g.column || 0) + 1) + ' / span ' + (g.columnspan || 1);
+    c.style.justifySelf = st.indexOf('w') >= 0 && st.indexOf('e') >= 0 ? 'stretch' : st.indexOf('w') >= 0 ? 'start' : st.indexOf('e') >= 0 ? 'end' : 'center';
+    c.style.alignSelf = st.indexOf('n') >= 0 && st.indexOf('s') >= 0 ? 'stretch' : st.indexOf('n') >= 0 ? 'start' : st.indexOf('s') >= 0 ? 'end' : 'center';
+    margins(c, g); el.appendChild(c);
+  });
+}
+function placeOne(el, k) {
+  const g = k.g, c = build(k), s = c.style;
+  s.position = 'absolute';
+  if (g.x !== undefined) s.left = px(g.x); if (g.y !== undefined) s.top = px(g.y);
+  if (g.relx !== undefined) s.left = (g.relx * 100) + '%'; if (g.rely !== undefined) s.top = (g.rely * 100) + '%';
+  if (g.width !== undefined) s.width = px(g.width); if (g.height !== undefined) s.height = px(g.height);
+  if (g.relwidth !== undefined) s.width = (g.relwidth * 100) + '%'; if (g.relheight !== undefined) s.height = (g.relheight * 100) + '%';
+  const a = g.anchor || 'nw';
+  const tx = a.indexOf('e') >= 0 ? '-100%' : a.indexOf('w') >= 0 ? '0' : '-50%';
+  const ty = a.indexOf('s') >= 0 ? '-100%' : a.indexOf('n') >= 0 ? '0' : '-50%';
+  s.transform = 'translate(' + tx + ',' + ty + ')';
+  el.appendChild(c);
+}
+
+// ---------- события (bind)
+const KEYS = {Enter: 'Return', ' ': 'space', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down',
+              Backspace: 'BackSpace', PageUp: 'Prior', PageDown: 'Next'};
+const keysym = d => KEYS[d.key] || d.key;
+const btn = d => (d.button || 0) + 1;
+function parseSeq(raw) {
+  if (raw.indexOf('<<') === 0) return null;
+  const parts = raw.slice(1, -1).split('-'), mods = [];
+  let type = null, detail = null, dbl = false;
+  const TYPES = ['Button', 'ButtonPress', 'ButtonRelease', 'Motion', 'Key', 'KeyPress', 'KeyRelease', 'Enter', 'Leave', 'MouseWheel', 'FocusIn', 'FocusOut'];
+  parts.forEach(x => {
+    if (['Control', 'Shift', 'Alt', 'Lock', 'Meta', 'Mod1'].indexOf(x) >= 0 || /^B[1-5]$/.test(x)) mods.push(x);
+    else if (x === 'Double' || x === 'Triple') dbl = true;
+    else if (TYPES.indexOf(x) >= 0) type = x;
+    else detail = x;
+  });
+  if (!type) type = detail && /^[1-5]$/.test(detail) ? 'Button' : 'Key';
+  return {raw, mods, type, detail, dbl};
+}
+function matches(sp, d, name) {
+  const T_ = sp.type;
+  if (sp.mods.indexOf('Control') >= 0 && !d.ctrlKey) return false;
+  if (sp.mods.indexOf('Shift') >= 0 && !d.shiftKey) return false;
+  if (sp.mods.indexOf('Alt') >= 0 && !d.altKey) return false;
+  if (T_ === 'Button' || T_ === 'ButtonPress') {
+    if (name !== (sp.dbl ? 'dblclick' : 'pointerdown')) return false;
+    return !sp.detail || +sp.detail === btn(d);
+  }
+  if (T_ === 'ButtonRelease') return name === 'pointerup' && (!sp.detail || +sp.detail === btn(d));
+  if (T_ === 'Motion') return name === 'pointermove' && (sp.mods.indexOf('B1') < 0 || (d.buttons & 1));
+  if (T_ === 'Key' || T_ === 'KeyPress') return name === 'keydown' && (!sp.detail || sp.detail === keysym(d));
+  if (T_ === 'KeyRelease') return name === 'keyup' && (!sp.detail || sp.detail === keysym(d));
+  if (T_ === 'Enter') return name === 'pointerenter';
+  if (T_ === 'Leave') return name === 'pointerleave';
+  if (T_ === 'MouseWheel') return name === 'wheel';
+  if (T_ === 'FocusIn') return name === 'focus';
+  if (T_ === 'FocusOut') return name === 'blur';
+  return false;
+}
+const DOMEV = ['pointerdown', 'pointerup', 'pointermove', 'dblclick', 'keydown', 'keyup', 'pointerenter', 'pointerleave', 'wheel', 'focus', 'blur'];
+function mkHandler(el, binds, id, all) {
+  const specs = binds.map(parseSeq).filter(Boolean);
+  return (name) => (d) => {
+    for (const sp of specs) if (matches(sp, d, name)) {
+      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : {left: 0, top: 0, width: 1, height: 1};
+      const sx = el.width && r.width ? el.width / r.width : 1, sy = el.height && r.height ? el.height / r.height : 1;
+      send({e: 'ev', i: id, s: sp.raw, a: all, x: (d.clientX - r.left) * sx || 0, y: (d.clientY - r.top) * sy || 0,
+            c: d.key && d.key.length === 1 ? d.key : '', k: d.key ? keysym(d) : '', n: btn(d), d: d.deltaY || 0});
+    }
+  };
+}
+function attachBinds(el, binds, id, all) {
+  const h = mkHandler(el, binds, id, all);
+  DOMEV.forEach(n => el.addEventListener(n, h(n)));
+}
+function unDoc() { docH.forEach(x => document.removeEventListener(x[0], x[1])); docH = []; }
+function bindDoc(binds, id, all) {
+  const h = mkHandler(document, binds, id, all);
+  ['keydown', 'keyup'].forEach(n => { const f = h(n); document.addEventListener(n, f); docH.push([n, f]); });
+}
+
+// ---------- окна, меню, патчи
+function apWin(e, w) {
+  const o = w.o;
+  e._title.textContent = o.title || '';
+  e._body.style.background = o.bg || '';
+  e._mb.innerHTML = ''; e._mb.style.display = o.menu && o.menu.length ? '' : 'none';
+  (o.menu || []).forEach(m => {
+    const b = E('div'); b.textContent = m.l;
+    b.onclick = ev => {
+      ev.stopPropagation(); closeDD();
+      if (!m.items.length) { if (m.n !== undefined) send({e: 'menu', i: m.id, n: m.n}); return; }
+      const dd = E('div', 'dd'); dd.id = 'dd';
+      m.items.forEach(it => {
+        if (it.sep) { dd.appendChild(E('hr')); return; }
+        const r = E('div'); r.textContent = it.l;
+        r.onclick = ev2 => { ev2.stopPropagation(); closeDD(); send({e: 'menu', i: it.id, n: it.n}); };
+        dd.appendChild(r);
+      });
+      dd.style.left = b.offsetLeft + 'px'; e._mb.appendChild(dd);
+    };
+    e._mb.appendChild(b);
+  });
+}
+function closeDD() { const d = $('dd'); if (d) d.remove(); }
+document.addEventListener('click', closeDD);
+function renderTree(m) {
+  clearWins();
+  const wins = $('wins');
+  m.w.forEach((w, n) => {
+    const win = E('div', 'win'), bar = E('div', 'bar'), t = E('b'), x = E('span'), mb = E('div', 'mb'), body = E('div', 'body');
+    x.textContent = '✕'; x.onclick = () => send({e: 'close', i: w.i});
+    bar.appendChild(t); bar.appendChild(x);
+    win.appendChild(bar); win.appendChild(mb); win.appendChild(body);
+    win._title = t; win._mb = mb; win._body = body; els[w.i] = win; W[w.i] = w; win.dataset.w = w.i;
+    if (w.c) layoutKids(body, w);
+    if (n === 0) { if (w.b) bindDoc(w.b, w.i, 0); if (m.ba && m.ba.length) bindDoc(m.ba, w.i, 1); if (w.b) attachBinds(body, w.b, w.i, 0); }
+    apWin(win, w);
+    wins.appendChild(win);
+  });
+  showEmpty();
+}
+function patch(m) {
+  m.w.forEach(p => {
+    const w = W[p.i], e = els[p.i]; if (!w || !e) return;
+    w.o = p.o;
+    if (w.t === 'Tk' || w.t === 'Toplevel') apWin(e, w);
+    else { const t = T[w.t]; if (t) t.ap(e, w); }
+  });
+}
+
+// ---------- диалоги
+function closeDlg() { const d = $('dlg'); if (d) d.remove(); }
+function showDlg(m) {
+  closeDlg();
+  const ov = E('div', 'ov'); ov.id = 'dlg';
+  const d = E('div', 'dlg'), h = E('div'), p = E('div');
+  h.style.fontWeight = 'bold'; h.style.marginBottom = '8px'; h.textContent = m.title || '';
+  p.style.whiteSpace = 'pre-wrap'; p.textContent = m.msg || '';
+  d.appendChild(h); d.appendChild(p);
+  let inp = null;
+  if (m.t === 'input') {
+    inp = E('input'); inp.value = m.init || ''; if (m.show) inp.type = 'password';
+    d.appendChild(inp); setTimeout(() => inp.focus(), 60);
+  }
+  const sets = {info: ['ok'], yesno: ['yes', 'no'], okcancel: ['ok', 'cancel'], yesnocancel: ['yes', 'no', 'cancel'],
+                retrycancel: ['retry', 'cancel'], input: ['ok', 'cancel']};
+  const names = {ok: 'OK', cancel: 'Отмена', yes: 'Да', no: 'Нет', retry: 'Повтор'};
+  (sets[m.t] || ['ok']).forEach(b => {
+    const x = E('button'); x.textContent = names[b];
+    x.onclick = () => { send({e: 'dlg', d: m.d, r: m.t === 'input' ? (b === 'ok' ? inp.value : null) : b}); closeDlg(); };
+    d.appendChild(x);
+  });
+  ov.appendChild(d); document.body.appendChild(ov);
+}
+showEmpty();
+</script>
+</body></html>
